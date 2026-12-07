@@ -5,6 +5,8 @@ local cjson = require("cjson")
 local utf8 = require("utf8")
 local base64 = require("base64")
 local html_entities = require("htmlEntities")
+local basexx = require("basexx")
+local openssl_digest = require("openssl.digest")
 
 cjson.encode_empty_table_as_object(false)
 
@@ -677,33 +679,47 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
       and string.match(url, "^https?://usher%.ttvnw%.net/.-" .. item_value .. "%.m3u8") then
       local chosen_bitrate = nil
       local chosen_url = nil
-      local chunked = nil
-      for line in string.gmatch(html, "([^\n]+)") do
-        if string.match(line, "^#") then
-          local bitrate = string.match(line, "BANDWIDTH=([0-9]+)")
+      local chosen_source = false
+      local bitrate = nil
+      local source = false
+      if not string.match(html, "^#EXTM3U[\r\n]") then
+        error("No HLS playlist found.")
+      end
+      for line in string.gmatch(html .. "\n", "([^\r\n]+)[\r\n]+") do
+        local attributes = string.match(line, "^#EXT%-X%-STREAM%-INF:(.*)$")
+        if attributes then
           if bitrate then
-            bitrate = tonumber(bitrate)
-            if not chosen_bitrate or bitrate > chosen_bitrate then
-              chosen_bitrate = bitrate
-              chosen_url = nil
-            end
+            error("No video URL found.")
           end
-          if string.match(line, "VIDEO=\"chunked\"") then
-            chunked = -1
+          bitrate = tonumber(string.match("," .. attributes .. ",", ",BANDWIDTH=([0-9]+),"))
+          if not bitrate then
+            error("No video bandwidth found.")
           end
-        else
-          if chosen_bitrate and not chosen_url then
-            chosen_url = urlparse.absolute(url, line)
+          local variant_source = string.match("," .. attributes .. ",", ",IVS%-VARIANT%-SOURCE=\"([^\"]+)\",")
+          source = variant_source == "source"
+            or (
+              not variant_source
+              and string.match("," .. attributes .. ",", ",VIDEO=\"chunked\",") ~= nil
+            )
+        elseif not string.match(line, "^#") then
+          if not bitrate then
+            error("No video bandwidth found.")
           end
-          if chunked == -1 then
-            chunked = urlparse.absolute(url, line)
+          local newurl = urlparse.absolute(url, line)
+          if not string.match(newurl, "^https?://[^/%s]+/[^%s]*$") then
+            error("No video URL found.")
           end
+          if not chosen_url
+            or (source and not chosen_source)
+            or (source == chosen_source and bitrate > chosen_bitrate) then
+            chosen_bitrate = bitrate
+            chosen_url = newurl
+            chosen_source = source
+          end
+          bitrate = nil
         end
       end
-      if chunked then
-        chosen_url = chunked
-      end
-      if not chosen_url then
+      if bitrate or not chosen_url then
         error("No video URL found.")
       end
       ids[chosen_url] = true
@@ -748,13 +764,15 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
               error("No player version was found.")
             end
             check(
-              "https://usher.ttvnw.net/vod/" .. item_value .. ".m3u8"
+              "https://usher.ttvnw.net/vod/v2/" .. item_value .. ".m3u8"
               .. "?acmb=" .. urlparse.escape(base64.encode(cjson.encode({["AppVersion"]=context["app_version"]})))
               .. "&allow_source=true"
               .. "&browser_family=firefox"
-              .. "&browser_version=128.0"
+              .. "&browser_version=161.0"
               .. "&cdm=wv"
-            --  .. "&enable_score=true"
+              .. "&enable_score=true"
+              .. "&include_unavailable=true"
+              .. "&lang=en"
               .. "&os_name=Linux"
               .. "&os_version=undefined"
               .. "&p=9000000"
@@ -765,15 +783,18 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
               .. "&playlist_include_framerate=true"
               .. "&reassignments_supported=true"
               .. "&sig=" .. context["playback_signature"]
-              .. "&supported_codecs=av1,h264"
+              .. "&supported_codecs=av1,h265,h264"
               .. "&token=" .. urlparse.escape(context["playback_token"])
               .. "&transcode_mode=cbr_v1"
             )
-          elseif operation_name == "ChannelVideoCore" then
+          elseif operation_name == "ChannelVideoCore"
+            or operation_name == "VideoMetadata" then
             if data["data"]["video"]["id"] ~= item_value then
               error("Data for wrong video ID found.")
             end
-            if data["data"]["video"]["owner"] and data["data"]["video"]["owner"] ~= cjson.null then
+            if operation_name == "ChannelVideoCore"
+              and data["data"]["video"]["owner"]
+              and data["data"]["video"]["owner"] ~= cjson.null then
               context["channel_id"] = data["data"]["video"]["owner"]["id"]
               context["username"] = data["data"]["video"]["owner"]["login"]
               if not context["channel_id"]
@@ -903,6 +924,25 @@ wget.callbacks.write_to_warc = function(url, http_stat)
       return false
     end
   end
+  if item_type == "video"
+    and (
+      string.match(url["url"], "^https?://usher%.ttvnw%.net/vod/v2/" .. item_value .. "%.m3u8")
+      or url["url"] == context["m3u8_url"]
+      or (
+        ids[url["url"]]
+        and (
+          string.match(url["url"], "%.ts$")
+          or string.match(url["url"], "%.ts%?")
+        )
+      )
+    )
+    and http_stat["statcode"] ~= 200
+    and http_stat["statcode"] ~= 301
+    and http_stat["statcode"] ~= 302 then
+    print("Bad video status code.")
+    retry_url = true
+    return false
+  end
   if http_stat["statcode"] ~= 200
     and http_stat["statcode"] ~= 404
     and http_stat["statcode"] ~= 302
@@ -923,6 +963,37 @@ wget.callbacks.write_to_warc = function(url, http_stat)
     print("Found 0 bytes downloaded.")
     retry_url = true
     return false
+  end
+  if status_code == 200
+    and (
+      item_type == "video"
+      or item_type == "novideo"
+    )
+    and string.match(url["url"], "^https?://[^/]+%.cloudfront%.net/")
+    and (
+      ids[url["url"]]
+      or string.match(url["url"], "/storyboards/")
+    ) then
+    local headers = http_stat["response_headers"]["headers"]
+    local expected = nil
+    if headers["etag"] and #headers["etag"] == 1 then
+      expected = string.match(headers["etag"][1], "^\"([0-9a-fA-F]+)\"$")
+    end
+    local md5 = openssl_digest.new("md5")
+    local file = assert(io.open(http_stat["local_file"], "rb"))
+    while true do
+      local data = file:read(1024 * 1024)
+      if not data then
+        break
+      end
+      md5:update(data)
+    end
+    file:close()
+    if basexx.to_hex(md5:final()) ~= string.upper(expected) then
+      print("Bad etag match.")
+      retry_url = true
+      return false
+    end
   end
   if abortgrab then
     print("Not writing to WARC.")

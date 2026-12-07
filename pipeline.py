@@ -2,6 +2,7 @@
 import datetime
 from distutils.version import StrictVersion
 import hashlib
+import json
 import os
 import random
 from seesaw.config import realize, NumberConfigValue
@@ -60,11 +61,11 @@ WGET_AT = find_executable(
     'Wget+AT',
     HigherVersion(
         r'(GNU Wget 1\.[0-9]{2}\.[0-9]{1}-at\.[0-9]{8}\.[0-9]{2})[^0-9a-zA-Z\.-_]',
-        'GNU Wget 1.21.3-at.20241119.01'
+        'GNU Wget 1.21.3-at.20261202.02'
     ),
     [
         './wget-at',
-        '/home/warrior/data/wget-at'
+        '/home/warrior/data/wget-at-nss'
     ]
 )
 
@@ -77,8 +78,7 @@ if not WGET_AT:
 #
 # Update this each time you make a non-cosmetic change.
 # It will be added to the WARC files and reported to the tracker.
-VERSION = '20260327.01'
-USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0'
+VERSION = '20261207.01'
 TRACKER_ID = 'twitch'
 TRACKER_HOST = 'legacy-api.arpa.li'
 MULTI_ITEM_SIZE = 100
@@ -254,19 +254,31 @@ class WgetArgs(object):
     def realize(self, item):
         wget_args = [
             WGET_AT,
-            '-U', USER_AGENT,
             '-nv',
+            '--config', ItemInterpolation('%(item_dir)s/.wgetrc'),
             #'--no-cookies',
             '--host-lookups', 'dns',
             '--hosts-file', '/dev/null',
             '--resolvconf-file', '/dev/null',
-            '--dns-servers', '9.9.9.10,149.112.112.10,2620:fe::10,2620:fe::fe:10',
+            '--dns-servers', 'tls://doughstack.archiveteam.org',
+            '--dns-bootstrap-servers', ','.join([
+                '1.1.1.1',
+                '1.0.0.1',
+                '2606:4700:4700::1111',
+                '2606:4700:4700::1001'
+            ]),
+            '--dns-request-flags', 'ad,do',
+            '--dns-edns-option', '3,26,15:0000',
+            '--dns-edns-option', '65001:' + item['sigs']['doh'].encode().hex(),
+            '--warc-dns-request-response',
+            '--shuffle-dns',
             '--reject-reserved-subnets',
             #'--prefer-family', ('IPv4' if 'PREFER_IPV4' in os.environ else 'IPv6'),
             '--content-on-error',
             '--lua-script', 'twitch.lua',
             '-o', ItemInterpolation('%(item_dir)s/wget.log'),
             '--no-check-certificate',
+            '--impersonate', 'firefox161-h1',
             '--output-document', ItemInterpolation('%(item_dir)s/wget.tmp'),
             '--truncate-output',
             '-e', 'robots=off',
@@ -274,6 +286,7 @@ class WgetArgs(object):
             '--no-parent',
             '--page-requisites',
             '--timeout', '30',
+            '--dns-timeout', '2',
             '--connect-timeout', '1',
             '--tries', 'inf',
             '--domains', 'twitch.tv',
@@ -288,6 +301,14 @@ class WgetArgs(object):
             '--warc-zstd-dict-no-include',
             #'--warc-tempdir', ItemInterpolation('%(item_dir)s'),
         ]
+        with open(os.path.join(item['item_dir'], '.wgetrc'), 'w') as f:
+            for name, value in {
+                'x-wget-at-tracker-signatures-full': item['sigs']['full'],
+                'x-wget-at-tracker-signatures-partial': item['sigs']['partial'],
+                'x-wget-at-tracker-signatures-items': json.dumps(item['sigs']['items']),
+            }.items():
+                f.write('warc_header = {}: {}\n'.format(name, value))
+
         dict_data = ZstdDict.get_dict()
         with open(os.path.join(item['item_dir'], 'zstdict'), 'wb') as f:
             f.write(dict_data['dict'])
@@ -331,7 +352,10 @@ class WgetArgs(object):
         item['item_name_newline'] = item['item_name'].replace('\0', '\n')
 
         if 'bind_address' in globals():
-            wget_args.extend(['--bind-address', globals()['bind_address']])
+            wget_args.extend([
+                '--bind-address', globals()['bind_address'],
+                '--bind-dns-address', globals()['bind_address']
+            ])
             print('')
             print('*** Wget will bind address at {0} ***'.format(
                 globals()['bind_address']))
