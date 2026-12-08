@@ -78,7 +78,7 @@ if not WGET_AT:
 #
 # Update this each time you make a non-cosmetic change.
 # It will be added to the WARC files and reported to the tracker.
-VERSION = '20261207.01'
+VERSION = '20261208.01'
 TRACKER_ID = 'twitch'
 TRACKER_HOST = 'legacy-api.arpa.li'
 MULTI_ITEM_SIZE = 100
@@ -299,6 +299,7 @@ class WgetArgs(object):
             '--warc-dedup-url-agnostic',
             '--warc-compression-use-zstd',
             '--warc-zstd-dict-no-include',
+            '--header', 'Accept-Encoding: identity',
             #'--warc-tempdir', ItemInterpolation('%(item_dir)s'),
         ]
         with open(os.path.join(item['item_dir'], '.wgetrc'), 'w') as f:
