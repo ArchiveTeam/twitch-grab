@@ -32,6 +32,11 @@ local discovered_items = {}
 local bad_items = {}
 local ids = {}
 
+local videos_360p = {}
+for id in io.lines("videos-360p.txt") do
+  videos_360p[id] = true
+end
+
 local novideos = {}
 for s in string.gmatch(os.getenv("novideos"), "([0-9]+)") do
   novideos[s] = true
@@ -680,8 +685,10 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
       local chosen_bitrate = nil
       local chosen_url = nil
       local chosen_source = false
+      local chosen_height = nil
       local bitrate = nil
       local source = false
+      local height = nil
       if not string.match(html, "^#EXTM3U[\r\n]") then
         error("No HLS playlist found.")
       end
@@ -701,6 +708,7 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
               not variant_source
               and string.match("," .. attributes .. ",", ",VIDEO=\"chunked\",") ~= nil
             )
+          height = tonumber(string.match("," .. attributes .. ",", ",RESOLUTION=[0-9]+x([0-9]+),"))
         elseif not string.match(line, "^#") then
           if not bitrate then
             error("No video bandwidth found.")
@@ -709,12 +717,27 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
           if not string.match(newurl, "^https?://[^/%s]+/[^%s]*$") then
             error("No video URL found.")
           end
-          if not chosen_url
-            or (source and not chosen_source)
-            or (source == chosen_source and bitrate > chosen_bitrate) then
+          if (
+            videos_360p[item_value]
+            and height
+            and height <= 360
+            and (
+              not chosen_url
+              or height > chosen_height
+              or (height == chosen_height and bitrate > chosen_bitrate)
+            )
+          ) or (
+            not videos_360p[item_value]
+            and (
+              not chosen_url
+              or (source and not chosen_source)
+              or (source == chosen_source and bitrate > chosen_bitrate)
+            )
+          ) then
             chosen_bitrate = bitrate
             chosen_url = newurl
             chosen_source = source
+            chosen_height = height
           end
           bitrate = nil
         end
